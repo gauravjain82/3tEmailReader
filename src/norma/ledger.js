@@ -2,9 +2,10 @@
 const {decimal}=require('../pdf/decimal');
 const crypto=require('crypto');
 const {validDate}=require('../pdf/validators/invoiceValidator');
-const {SHEETS}=require('./workbook');
+const {SHEETS,stockBlocks}=require('./workbook');
 const LEDGER='STOCK LEDGER',OPENINGS='STOCK OPENINGS';
 const LEGACY_SALES='STOCK LEGACY SALES';
+const BACKFILLS='STOCK BACKFILLS',BACKFILL_HEADERS=['Date','Location','Part No.','Recorded Dispatch','Verified Closing','Ledger Effective Date','Source'];
 const HEADERS=['Date','Location','Part No.','Opening','Received','Transfer out','Dispatch','Closing','Transit','Notes'];
 const OPENING_HEADERS=['Effective Date','Location','Part No.','Opening','Source'];
 const PART=/^\d{5}M[A-Z0-9]+(?:-[A-Z0-9]+)?$/;
@@ -111,7 +112,7 @@ function verifyLedger(book,{throughDate}){
   const plan=planLedger(book,{throughDate});
   if(plan.newParts.length)throw Error('Ledger validation found missing part openings');
   for(const item of plan.planned){const row=plan.rows.get(item.key)?.row;if(!row)throw Error('Missing stock ledger entry '+item.key);for(const [col,value] of [['D',item.opening],['G',item.dispatch],['H',item.closing]])if(input(plan.sheet,col+row,{blank:false})!==value)throw Error('Stock reconciliation failed for '+item.key+' column '+col);}
-  return {verified:true,rows:plan.planned.length,dispatchQuantity:qty(plan.dispatchTotal),excludedHistoricalSales:plan.totals.excludedHistoricalSales};
+  return {verified:true,rows:plan.planned.length,dispatchQuantity:qty(plan.dispatchTotal),excludedHistoricalSales:plan.totals.excludedHistoricalSales,historicalBackfills:verifyBackfills(book,plan.seeds)};
 }
 function styleCell(sheet,ref,style){const cell=sheet.cells.get(ref);if(style&&cell&&cell.getAttribute('s')!==style){cell.setAttribute('s',style);sheet.dirty=true;}}
 function initializeSheets(book){
@@ -138,7 +139,35 @@ function syncLedger(book,options){
   return {format:'ledger-v1',createdDays:0,updatedDays:new Set(plan.planned.map(p=>p.date)).size,openingSources:[...plan.seeds.values()].map(s=>({region:s.region,partNumber:s.part,sourceDate:s.date,sourceCell:s.row?'STOCK OPENINGS!D'+s.row:null,quantity:qty(s.quantity)})),recoveries:[],newParts:plan.newParts,changes:changed,warnings:plan.warnings,reconciliation};
 }
 function checkInvoiceWindow(book,invoice){
-  if(!hasLedger(book))return;const {seeds,baseline}=readInputs(book);
-  for(const item of invoice.items){const first=seeds.get(invoice.region+':'+item.partNumber)?.date||baseline[invoice.region];if(!first||invoice.date<first)throw Error('Invoice '+invoice.invoiceNumber+' predates the verified ledger opening '+(first||'for '+invoice.region)+'. Migrate from an earlier date before adding this historical invoice.');}
+  if(!hasLedger(book))return [];const {seeds,baseline}=readInputs(book),covered=[];
+  for(const part of new Set(invoice.items.map(item=>item.partNumber))){const seed=seeds.get(invoice.region+':'+part),first=seed?.date||baseline[invoice.region];if(first&&invoice.date>=first)continue;
+    const prefix='Invoice '+invoice.invoiceNumber+' predates the verified ledger opening '+(first||'for '+invoice.region)+'. ';
+    // A completed stock day already included in the cutover opening can accept
+    // its missing sales documents, but must never dispatch the same goods twice.
+    if(!seed||nextDay(invoice.date)!==seed.date)throw Error(prefix+'No verified covered dispatch for this date; migrate from an earlier date.');
+    let record=readBackfills(book).find(r=>r.date===invoice.date&&r.region===invoice.region&&r.part===part);
+    if(!record){
+      const sheet=book.sheet(SHEETS.stock),block=stockBlocks(sheet,invoice.region).filter(b=>b.date===invoice.date).at(-1),row=block?.parts.get(part),cols=invoice.region==='gurgaon'?{opening:'C',received:'D',transfer:'E',dispatch:'F',closing:'G'}:{opening:'K',received:'L',dispatch:'M',closing:'N'};
+      if(!row)throw Error(prefix+'No saved stock entry covers '+part+' on '+invoice.date+'. Migrate from an earlier date.');
+      const snapshot={};for(const [field,col] of Object.entries(cols)){const ref=col+row,raw=sheet.value(ref);if(sheet.cells.get(ref)?.getAttribute('t')==='e'||/#(?:REF!|VALUE!|DIV\/0!|N\/A|NAME\?|NUM!|NULL!)/i.test(sheet.formula(ref))||(sheet.formula(ref)&&raw==='')||((field==='opening'||field==='closing'||field==='dispatch')&&raw===''))throw Error(prefix+'Invalid saved stock snapshot at '+SHEETS.stock+'!'+ref);snapshot[field]=units(raw,SHEETS.stock+'!'+ref);}
+      if(snapshot.dispatch<0n||snapshot.opening+snapshot.received-(snapshot.transfer||0n)-snapshot.dispatch!==snapshot.closing||snapshot.closing!==seed.quantity)throw Error(prefix+'Saved stock arithmetic or closing does not match the verified opening for '+part+'. Review the stock snapshot.');
+      record={date:invoice.date,region:invoice.region,part,dispatch:snapshot.dispatch,closing:snapshot.closing,effectiveDate:seed.date,source:SHEETS.stock+'!'+cols.closing+row};
+    }
+    const total=salesTotals(book,{fromDate:invoice.date}).get(invoice.date+':'+invoice.region+':'+part)||0n;
+    if(total>record.dispatch)throw Error(prefix+'Sales quantity '+qty(total)+' exceeds the already recorded dispatch '+qty(record.dispatch)+' for '+part+' on '+invoice.date+'. Review before changing stock.');
+    if(!book.sheets.has(BACKFILLS)){const sheet=book.addSheet(BACKFILLS,{widths:[15,15,22,22,22,24,45]});BACKFILL_HEADERS.forEach((header,i)=>sheet.set(String.fromCharCode(65+i)+'1',header));}
+    const sheet=book.sheet(BACKFILLS);if(!readBackfills(book).some(r=>r.date===record.date&&r.region===record.region&&r.part===part)){const row=sheet.maxRow()+1;[record.date,label(record.region),part,qty(record.dispatch),qty(record.closing),record.effectiveDate,record.source].forEach((v,i)=>sheet.set(String.fromCharCode(65+i)+row,v));}
+    covered.push({date:record.date,region:record.region,partNumber:part,recordedDispatch:qty(record.dispatch),salesQuantity:qty(total),remainingQuantity:qty(record.dispatch-total),stockEffect:'already included in opening'});
+  }
+  return covered;
+}
+function readBackfills(book){
+  if(!book.sheets.has(BACKFILLS))return [];const sheet=book.sheet(BACKFILLS);checkHeaders(sheet,BACKFILL_HEADERS);const records=[],keys=new Set();
+  for(const row of sheet.rows.keys()){if(row<2||!BACKFILL_HEADERS.some((_,i)=>sheet.value(String.fromCharCode(65+i)+row)!==''))continue;const date=dateValue(book,sheet,'A'+row),region=regionValue(sheet,'B'+row),part=partValue(sheet,'C'+row),key=date+':'+region+':'+part;if(keys.has(key))throw Error('Duplicate covered stock key '+key);keys.add(key);records.push({date,region,part,dispatch:input(sheet,'D'+row,{blank:false}),closing:input(sheet,'E'+row,{blank:false}),effectiveDate:dateValue(book,sheet,'F'+row),source:sheet.value('G'+row)});}
+  return records;
+}
+function verifyBackfills(book,seeds){
+  const records=readBackfills(book);if(!records.length)return [];
+  const totals=salesTotals(book,{fromDate:records.map(r=>r.date).sort()[0]});return records.map(record=>{const seed=seeds.get(record.region+':'+record.part),total=totals.get(record.date+':'+record.region+':'+record.part)||0n;if(!seed||seed.date!==record.effectiveDate||nextDay(record.date)!==seed.date||seed.quantity!==record.closing||record.dispatch<0n||total>record.dispatch)throw Error('Historical sales exceed covered dispatch or opening changed for '+record.region+' '+record.part+' on '+record.date+'; review STOCK BACKFILLS');return {date:record.date,region:record.region,partNumber:record.part,recordedDispatch:qty(record.dispatch),salesQuantity:qty(total),remainingQuantity:qty(record.dispatch-total)};});
 }
 module.exports={LEDGER,OPENINGS,LEGACY_SALES,HEADERS,OPENING_HEADERS,hasLedger,initializeSheets,syncLedger,verifyLedger,readInputs,salesTotals,units,qty,label,nextDay,checkInvoiceWindow,archiveLegacyDateErrors};

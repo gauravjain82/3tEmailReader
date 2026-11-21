@@ -62,7 +62,7 @@ async function runNorma(config,{throughDate=today(),stockFromDate,log=console.lo
       try{
         const original=fs.readFileSync(config.workbookPath),book=new Workbook(original);checkHeaders(book);
         const changes=item.invoices.map(i=>addInvoice(book,i));
-        changes.forEach((change,index)=>{if(change.status==='ADDED')checkInvoiceWindow(book,item.invoices[index]);});
+        changes.forEach((change,index)=>{if(change.status==='ADDED'){const backfills=checkInvoiceWindow(book,item.invoices[index]);if(backfills.length)change.historicalBackfills=backfills;}});
         // Existing invoices must also refresh their stock date on a rerun.
         const affected={gurgaon:stockFromDate?[stockFromDate]:[],gujarat:stockFromDate?[stockFromDate]:[]};changes.forEach((c,index)=>{affected[item.invoices[index].region].push(item.invoices[index].date);});
         if(item.invoices.some(i=>i.date>throughDate))throw Error('Invoice date is after the stock processing date');
@@ -70,6 +70,7 @@ async function runNorma(config,{throughDate=today(),stockFromDate,log=console.lo
         const added=changes.findIndex(c=>c.status==='ADDED');if(added>=0)book.focus(SHEETS[item.invoices[added].region],changes[added].rows[0]);
         const backup=commitWorkbook(config,original,book,{throughDate});if(backup)report.backups.push(backup);
         logStock(entry.stock);
+        for(const change of changes)if(change.historicalBackfills)log('Norma historical sales saved:',change.invoiceNumber,'dispatch already included in the opening; stock was not deducted again');
         entry.donePath=archive(item.file,item.bytes,config.doneDirectory);entry.status='DONE';
         log('Norma saved:',path.basename(item.file),changes.map((c,index)=>c.invoiceNumber+' '+c.status+'; sheet "'+SHEETS[item.invoices[index].region]+'", row(s) '+c.rows.join(', ')).join(' | '));
       }catch(error){entry.status='FAILED';entry.error=error.message;report.errors.push({file:item.file,error:error.message});log('Norma PDF kept in Pending:',path.basename(item.file),error.message);}
