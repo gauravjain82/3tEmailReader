@@ -28,7 +28,8 @@ async function reprocess(store, { documentType, status, filename } = {}) {
     summary.processed++;
     summary.statuses[saved.validation_status] = (summary.statuses[saved.validation_status] || 0) + 1;
   }
-  store.exportAll();
+  const exported=store.exportAll();
+  if(exported)console.log('CSV saved:',exported.csvPath,'rows:',exported.rows);
   return summary;
 }
 async function main() {

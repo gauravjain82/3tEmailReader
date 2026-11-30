@@ -80,7 +80,15 @@ async function processMessage(api, id, store, dataDir, {allowedSenders,invoiceNu
       else meta.pdf_path=writeNamedFile(path.resolve(dataDir,'pdfs'),downloadName,bytes);
       const saved = store.save(meta,result,{reprocess:reprocessCompleted});
       if (saved.is_duplicate) { summary.duplicates++; console.log('Duplicate invoice:',result.invoiceNumber,'original record:',saved.duplicate_of); }
-      else console.log('Processed:', name, id, result.validation.status);
+      else {
+        const itemCount=store.db.prepare('SELECT count(*) n FROM invoice_line_items WHERE invoice_id=?').get(saved.id).n;
+        console.log('Processed:', name, id, saved.validation_status, 'parser:',result.parserName,result.parserVersion,'invoice:',result.invoiceNumber,'saved items:',itemCount);
+        if(saved.promoted_from)console.log('Recovered incomplete invoice:',result.invoiceNumber,'previous record:',saved.promoted_from);
+        if(saved.validation_status==='NEEDS_REVIEW'){
+          const validation=saved.validation_json?JSON.parse(saved.validation_json):result.validation;
+          console.warn('Review needed:',name,(validation.issues||[]).map(issue=>`${issue.field}: ${issue.reason}`).join('; '));
+        }
+      }
       if (result.validation.status === 'FAILED') { summary.failed=true; console.error('Extraction failed:', name, id, result.error); return true; }
     } catch (err) {
       summary.failed = true;

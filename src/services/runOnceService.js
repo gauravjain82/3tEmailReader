@@ -60,7 +60,8 @@ async function runOnce({api,store,dataDir,config,baseQuery=DEFAULT_GMAIL_QUERY,p
     if (pageToken && pageTokens.has(pageToken)) throw Error('Gmail returned a repeated pagination token. Checkpoint was not advanced.');
     if (pageToken) pageTokens.add(pageToken);
   } while (pageToken);
-  store.exportAll();
+  const exported=store.exportAll();
+  if(exported)console.log('CSV saved:',exported.csvPath,'rows:',exported.rows);
   if (summary.failedMessages) throw Error(`${summary.failedMessages} message(s) failed. The checkpoint was not advanced; double-click the CMD file again to retry.`);
   summary.runId = runId;
   summary.invoiceIds = store.db.prepare("SELECT id FROM invoices WHERE source_run_id=? AND duplicate_of IS NULL AND document_type='TAX_INVOICE' AND normalized_invoice_number IS NOT NULL AND validation_status IN ('VALIDATED','NEEDS_REVIEW') ORDER BY id").all(runId).map(r=>r.id);
