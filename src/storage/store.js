@@ -73,7 +73,7 @@ function openStore(dataDir) {
     // Keep historical records and explicitly flag any retained values. A parser regression must not erase data.
     const retained = [];
     for (const [column, field] of Object.entries(fieldMap)) {
-      if (field === 'ewayBillNumber' && doc.ewayBillCandidates?.length > 1) continue;
+      if (field === 'ewayBillNumber' && doc.ewayBillCandidates?.length > 1 || field === 'irn' && doc.irnCandidates?.length > 1) continue;
       if ((doc[field] == null || doc[field] === '') && old?.[column]) { doc[field] = old[column]; retained.push(field); }
     }
     for (const [column, field] of [['gstins_json','gstins'],['part_numbers_json','partNumbers']]) {

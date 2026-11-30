@@ -39,6 +39,11 @@ function parsePage(text){
   }
   doc.partNumbers=doc.lineItems.map(item=>item.partNumber);
   doc.evidence=['Gates Unitta labeled invoice/receiver fields and single-item tax table extracted','Customer part kept separate from Gates material code; wrapped unit-price decimals joined only inside the rate column'];
+  // In this Gates layout the printed IRN has no label. PDF text extraction
+  // places it immediately after the standard terms URL, despite its visual
+  // position beside the QR code. Keep this exception inside the vendor parser.
+  const printedIrns=[...text.matchAll(/The Gates standard terms and conditions of sale can be viewed on the Gates external website at:[ \t]*https?:\/\/(?:www\.)?gates\.com\/termsofsale[ \t]*\r?\n[ \t]*([a-f0-9]{64})[ \t]*(?=\r?\n|$)/gi)];
+  if(printedIrns.length){doc.irnCandidates=[...new Set([...doc.irnCandidates,...printedIrns.map(match=>match[1].toLowerCase())])];doc.irn=doc.irnCandidates.length===1?doc.irnCandidates[0]:null;doc.evidence.push('Printed Gates IRN extracted from its known standalone position after the standard terms URL in the PDF text');}
   if(!doc.lineItems.length)doc.evidence.push('Unsupported or ambiguous Gates item table/charges/quantity requires review');
   return doc;
 }

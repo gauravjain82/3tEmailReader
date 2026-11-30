@@ -68,3 +68,7 @@ test('failure report includes validation issues and downloads without invoice ro
   assert.match(report,/needs-review.pdf,REVIEW001,NEEDS_REVIEW/);assert.match(report,/invoiceDate: Missing or invalid calendar date/);
   assert.match(report,/download-failed.pdf,,FAILED,Download interrupted/);assert.doesNotMatch(report,/passed.pdf/);
 });
+
+test('conflicting IRNs clear previously stored IRN values on reprocessing',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'invoice-csv-test-')),store=openStore(dir);t.after(()=>{store.close();assert.equal(path.dirname(dir),path.resolve(os.tmpdir()));assert.ok(path.basename(dir).startsWith('invoice-csv-test-'));fs.rmSync(dir,{recursive:true,force:true});});const meta={gmail_id:'irn-conflict',attachment_key:'part-1',filename:'invoice.pdf'},doc=processText('TAX INVOICE\nInvoice No. INV001\nIRN: '+irn);store.save(meta,doc);assert.equal(store.db.prepare('SELECT irn FROM invoices').get().irn,irn);const conflicting=processText('TAX INVOICE\nInvoice No. INV001\nIRN: '+irn+'\nIRN: '+'a'.repeat(64));const saved=store.save(meta,conflicting,{reprocess:true});assert.equal(saved.irn,null);store.exportAll();assert.equal(JSON.parse(fs.readFileSync(saved.json_path,'utf8')).irn,null);assert.ok(JSON.parse(saved.validation_json).issues.some(issue=>issue.field==='irn'));
+});
