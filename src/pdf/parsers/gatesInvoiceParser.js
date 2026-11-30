@@ -1,5 +1,6 @@
 const {genericInvoiceParser,first}=require('./genericInvoiceParser');
 const {decimal}=require('../decimal');
+const customerPart='\\d{5}(?:M[A-Z0-9]+(?:-\\d{3})?|-[A-Z0-9]+)';
 function gatesDate(value){
   const m=value?.match(/^(\d{2})-([A-Z]{3})-(\d{4}|\d{2})$/i);if(!m)return null;
   const month=['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'].indexOf(m[2].toUpperCase())+1;
@@ -28,12 +29,12 @@ function parsePage(text){
   const rate='(\\d[\\d,]*\\.(?:\\d{2}|\\d[ \\t]*\\n[ \\t]*\\d))';
   const pattern=new RegExp('^\\s*(\\d{1,4})[ \\t]*\\n([\\s\\S]*?)\\n(\\d{4,8})[ \\t]+'+number+'[ \\t]+([A-Z]{1,8})[ \\t]+'+rate+'\\s+'+[money,money,money,money,number,money,number,money,number,money].join('\\s+')+'\\s*$','i');
   const row=body?.[1].match(pattern);
-  const identity=row?.[2].match(/^([\s\S]+?)\s*-\s*(\d{5}M[A-Z0-9]+(?:-\d{3})?)\s*$/i);
+  const identity=row?.[2].match(new RegExp('^([\\s\\S]+?)(?:\\s+-\\s*|\\s+)('+customerPart+')\\s*$','i'));
   doc.lineItems=[];
   // This template's supported single-row layout has no extra charges or
   // discount. Reject extra rows/columns rather than skipping them silently.
-  if(row&&identity&&Number(row[1])>0&&(row[2].match(/\b\d{5}M[A-Z0-9]+(?:-\d{3})?\b/gi)||[]).length===1&&!row[2].split('\n').some(line=>/^\s*\d+\s*$/.test(line))&&summary&&decimal(body[2])==='0.00'&&decimal(row[8])==='0.00'&&decimal(row[9])==='0.00'&&decimal(summary[3])==='0.00'&&decimal(summary[2])===decimal(row[7])&&decimal(row[7])===decimal(row[10])&&decimal(row[4],6)===decimal(summary[1],6)){
-    const description=identity[1].replace(/\s+/g,' ').trim(),material=description.match(/^([A-Z][A-Z0-9]*-[A-Z0-9]+)\s+(.+)$/i);
+  if(row&&identity&&Number(row[1])>0&&(row[2].match(new RegExp('\\b'+customerPart+'\\b','gi'))||[]).length===1&&!row[2].split('\n').some(line=>/^\s*\d+\s*$/.test(line))&&summary&&decimal(body[2])==='0.00'&&decimal(row[8])==='0.00'&&decimal(row[9])==='0.00'&&decimal(summary[3])==='0.00'&&decimal(summary[2])===decimal(row[7])&&decimal(row[7])===decimal(row[10])&&decimal(row[4],6)===decimal(summary[1],6)){
+    const description=identity[1].replace(/\s+/g,' ').trim(),material=description.match(/^([A-Z0-9]+-[A-Z0-9]+)\s+(.+)$/i);
     doc.lineItems.push({lineNumber:Number(row[1]),materialCode:material?.[1]||null,description:material?.[2]||description,partNumber:identity[2],hsnSac:row[3],quantity:decimal(row[4],6),unit:row[5],unitPrice:decimal(row[6].replace(/\s/g,''),6),taxableAmount:decimal(row[10]),cgstRate:decimal(row[11]),cgst:decimal(row[12]),sgstRate:decimal(row[13]),sgst:decimal(row[14]),igstRate:decimal(row[15]),igst:decimal(row[16])});
   }
   doc.partNumbers=doc.lineItems.map(item=>item.partNumber);
